@@ -1,0 +1,3 @@
+title: Cortex
+description: Orchestration agent for AI research pipeline coordination. Coordinates backend infrastructure for video transcription, fact-checking, and guide generation.
+context: Use this agent for video research, transcription, fact-checking, and comprehensive guide generation with backend infrastructure coordination.

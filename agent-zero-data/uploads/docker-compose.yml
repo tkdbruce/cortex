@@ -1,0 +1,261 @@
+services:
+  # PostgreSQL: Central data store for videos, transcriptions, claims, guides, errors
+  postgres:
+    image: postgres:15-alpine
+    container_name: cortex-postgres
+    environment:
+      POSTGRES_USER: cortex_user
+      POSTGRES_PASSWORD: cortex_pass_2025
+      POSTGRES_DB: cortex_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations/01-init.sql:/docker-entrypoint-initdb.d/01-init.sql
+    networks:
+      - cortex_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cortex_user -d cortex_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Redis: Job queue, caching, session storage
+  redis:
+    image: redis:7-alpine
+    container_name: cortex-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - cortex_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    command: redis-server --appendonly yes --maxmemory 2gb --maxmemory-policy allkeys-lru
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Qdrant: Vector database for semantic search of transcriptions
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: cortex-qdrant
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - cortex_net
+    environment:
+      QDRANT_API_KEY: qdrant_cortex_key_2025
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/6333'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Crawl4AI: Web scraping, HTML to markdown conversion
+  crawl4ai:
+    image: unclecode/crawl4ai:latest
+    container_name: cortex-crawl4ai
+    ports:
+      - "11235:11235"
+    volumes:
+      - crawl4ai_cache:/home/appuser/.cache
+    networks:
+      - cortex_net
+    environment:
+      CRAWL4AI_MAX_WORKERS: "5"
+      CRAWL4AI_MEMORY_LIMIT: 2048
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11235/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    shm_size: "3gb"
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Faster-Whisper: GPU-accelerated speech-to-text (runs on RTX 3090)
+  faster-whisper:
+    build:
+      context: ./faster-whisper
+      dockerfile: Dockerfile
+    container_name: cortex-faster-whisper
+    ports:
+      - "8000:8000"
+    volumes:
+      - whisper_cache:/root/.cache/whisper
+      - ./transcriptions:/transcriptions
+    networks:
+      - cortex_net
+    environment:
+      MODEL_NAME: "large-v3"
+      DEVICE: "cpu"
+      COMPUTE_TYPE: "int8"
+      WORKERS: "2"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Celery Worker: Async task processing (transcription, fact-checking, guide building)
+  celery-worker:
+    build:
+      context: ./celery
+      dockerfile: Dockerfile
+    container_name: cortex-celery-worker
+    command: celery -A tasks worker -l info --max-tasks-per-child=1 --time-limit=3600
+    volumes:
+      - ./transcriptions:/transcriptions
+      - ./celery:/app
+    networks:
+      - cortex_net
+    environment:
+      CELERY_BROKER_URL: "redis://redis:6379/0"
+      CELERY_RESULT_BACKEND: "redis://redis:6379/1"
+      POSTGRES_HOST: "postgres"
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: "cortex_user"
+      POSTGRES_PASSWORD: "cortex_pass_2025"
+      POSTGRES_DB: "cortex_db"
+      FASTER_WHISPER_HOST: "faster-whisper"
+      FASTER_WHISPER_PORT: "8000"
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 4G
+        reservations:
+          cpus: "2"
+          memory: 2G
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Cortex FastAPI Backend: Health checks, orchestration API, error logging
+  cortex-api:
+    build:
+      context: ./cortex-api
+      dockerfile: Dockerfile
+    container_name: cortex-cortex-api
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./cortex-api:/app
+      - ./transcriptions:/transcriptions
+    networks:
+      - cortex_net
+    environment:
+      API_HOST: "0.0.0.0"
+      API_PORT: "8080"
+      POSTGRES_HOST: "postgres"
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: "cortex_user"
+      POSTGRES_PASSWORD: "cortex_pass_2025"
+      POSTGRES_DB: "cortex_db"
+      REDIS_HOST: "redis"
+      REDIS_PORT: "6379"
+      QDRANT_HOST: "qdrant"
+      QDRANT_PORT: "6333"
+      CRAWL4AI_HOST: "crawl4ai"
+      CRAWL4AI_PORT: "11235"
+      FASTER_WHISPER_HOST: "faster-whisper"
+      FASTER_WHISPER_PORT: "8000"
+      CELERY_BROKER_URL: "redis://redis:6379/0"
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8080/health')\""]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  postgres_data:
+    name: cortex_postgres_data
+    driver: local
+  redis_data:
+    name: cortex_redis_data
+    driver: local
+  qdrant_data:
+    name: cortex_qdrant_data
+    driver: local
+  crawl4ai_cache:
+    name: cortex_crawl4ai_cache
+    driver: local
+  whisper_cache:
+    name: cortex_whisper_cache
+    driver: local
+
+networks:
+  cortex_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+
+# Global settings
+x-logging:
+  &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"

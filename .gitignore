@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+docker-compose.override.yml
+
+# Transient data
+transcriptions/
+*.log
+
+# Large files
+*.mp4
+*.mkv
+*.avi
+*.mov
+
+# Secrets (never commit)
+*.key
+*.pem
+secrets.env
+agent-zero-data/usr/.env
+agent-zero-data/.env
+agent-zero-data/secrets.env
+agent-zero/

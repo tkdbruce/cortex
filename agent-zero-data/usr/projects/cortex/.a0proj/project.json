@@ -1,0 +1,6 @@
+{
+  "name": "cortex",
+  "description": "Full-stack AI research and automation orchestrator",
+  "version": "1.0.0",
+  "instructions_enabled": true
+}
